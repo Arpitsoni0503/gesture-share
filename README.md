@@ -58,6 +58,8 @@ can take about 30 seconds.
 ## How it looks
 
 Split screen: **your camera on the left, your friend's live camera on the right**.
+Pressing Start camera also turns on your microphone, so you can talk like a call
+(use headphones to avoid echo). Use the Mute button to switch your mic off.
 Your friend sees the same, with themselves on the left and you on the right.
 
 ## Gestures

@@ -16,12 +16,14 @@ export class PeerLink {
    * @param {(msg: object) => void} o.send   sends a signal message through the relay
    * @param {(stream: MediaStream) => void} o.onRemoteStream
    * @param {(active: boolean) => void} o.onRemoteActive  friend's video is flowing / stopped
+   * @param {(stream: MediaStream) => void} [o.onRemoteAudio]  friend's microphone arrived
    */
-  constructor({ id, send, onRemoteStream, onRemoteActive }) {
+  constructor({ id, send, onRemoteStream, onRemoteActive, onRemoteAudio }) {
     this.id = id;
     this.send = send;
     this.onRemoteStream = onRemoteStream;
     this.onRemoteActive = onRemoteActive;
+    this.onRemoteAudio = onRemoteAudio;
     this.makingOffer = false;
     this.ignoreOffer = false;
     this.pc = new RTCPeerConnection(CONFIG);
@@ -50,7 +52,10 @@ export class PeerLink {
     this.stalled = 0;
     this.shownTrackId = null;
     this.decoded = new Map();
-    this.pc.ontrack = () => this.refresh();
+    this.pc.ontrack = ({ track }) => {
+      if (track.kind === "audio") this.onRemoteAudio?.(new MediaStream([track]));
+      else this.refresh();
+    };
     this.timer = setInterval(() => this.refresh(), 700);
   }
 

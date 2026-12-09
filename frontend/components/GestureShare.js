@@ -80,6 +80,7 @@ export default function GestureShare() {
   const [items, setItems] = useState([]);
   const [heldId, setHeldId] = useState(null);
   const [cam, setCam] = useState("off"); // off | loading | on | error
+  const [mic, setMic] = useState("none"); // none | on | muted
   const [gesture, setGesture] = useState("none");
   const [remoteLive, setRemoteLive] = useState(false);
   const [flights, setFlights] = useState([]);
@@ -96,6 +97,7 @@ export default function GestureShare() {
   const stageRef = useRef(null);
   const videoRef = useRef(null);
   const remoteVideoRef = useRef(null);
+  const remoteAudioRef = useRef(null);
   const cursorRef = useRef(null);
   const streamRef = useRef(null);
   const landmarkerRef = useRef(null);
@@ -305,6 +307,12 @@ export default function GestureShare() {
         if (remoteVideoRef.current) remoteVideoRef.current.srcObject = stream;
       },
       onRemoteActive: setRemoteLive,
+      onRemoteAudio: (stream) => {
+        const el = remoteAudioRef.current;
+        if (!el) return;
+        el.srcObject = stream;
+        el.play().catch(() => {}); // blocked until the user taps; the next click retries
+      },
     });
     peer.setLocalStream(streamRef.current);
     peerRef.current = peer;
@@ -315,6 +323,7 @@ export default function GestureShare() {
     peerRef.current?.close();
     peerRef.current = null;
     if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
+    if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null;
     setRemoteLive(false);
   }, []);
 
@@ -385,7 +394,16 @@ export default function GestureShare() {
     holdRef.current = null;
     setHeldId(null);
     setCam("off");
+    setMic("none");
     setGesture("none");
+  }, []);
+
+  const toggleMic = useCallback(() => {
+    const track = streamRef.current?.getAudioTracks()[0];
+    if (!track) return;
+    track.enabled = !track.enabled;
+    setMic(track.enabled ? "on" : "muted");
+    remoteAudioRef.current?.play().catch(() => {});
   }, []);
 
   const startCamera = useCallback(async () => {
@@ -396,10 +414,19 @@ export default function GestureShare() {
     }
     setCam("loading");
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: 640, height: 480, facingMode: "user" },
-        audio: false,
-      });
+      const videoOpts = { width: 640, height: 480, facingMode: "user" };
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: videoOpts,
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        });
+      } catch (err) {
+        // no usable microphone: carry on with video only (throws again if the camera is the problem)
+        stream = await navigator.mediaDevices.getUserMedia({ video: videoOpts, audio: false });
+        notify("Microphone unavailable - the call has video only");
+      }
+      setMic(stream.getAudioTracks().length ? "on" : "none");
       streamRef.current = stream;
       peerRef.current?.setLocalStream(stream); // friend sees you right away
       const video = videoRef.current;
@@ -763,6 +790,11 @@ export default function GestureShare() {
               {cam === "loading" ? "Starting camera…" : "Start camera"}
             </button>
           )}
+          {cam === "on" && mic !== "none" && (
+            <button onClick={toggleMic} type="button" className={mic === "muted" ? "danger" : ""}>
+              {mic === "muted" ? "🔇 Unmute" : "🎙 Mute"}
+            </button>
+          )}
           <span className={`pill gesture ${gesture}`}>
             {cam === "on"
               ? { fist: "✊ Fist - grabbing", open: "🖐 Open hand", point: "☝️ Pointing", other: "Hand seen", none: "No hand" }[gesture]
@@ -794,6 +826,7 @@ export default function GestureShare() {
 
         <div className="pane">
           <video ref={remoteVideoRef} className={remoteLive ? "show" : ""} playsInline autoPlay muted />
+          <audio ref={remoteAudioRef} autoPlay />
           <span className="tag friend">Friend</span>
           {!remoteLive && (
             <p className="placeholder">
