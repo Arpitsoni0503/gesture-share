@@ -47,6 +47,19 @@ const formatSize = (bytes) =>
 
 const clamp01 = (n) => Math.min(1, Math.max(0, n));
 
+const TEXT_EXT = /\.(txt|md|markdown|json|csv|log|xml|yml|yaml|js|mjs|ts|tsx|jsx|css|html|py|java|c|cpp|go|rs|sh|sql|env|ini|toml)$/i;
+
+// How a file can be shown. Text is only ever shown as plain text (never run as
+// HTML), and anything unknown just offers Download.
+function viewKind(item) {
+  if (item.mime.startsWith("image/") && item.url.startsWith("data:image/")) return "image";
+  if (item.mime === "application/pdf") return "pdf";
+  if (item.mime.startsWith("video/")) return "video";
+  if (item.mime.startsWith("audio/")) return "audio";
+  if (item.mime.startsWith("text/") || item.mime === "application/json" || TEXT_EXT.test(item.name)) return "text";
+  return "none";
+}
+
 export default function GestureShare() {
   const [room, setRoom] = useState("");
   const [status, setStatus] = useState("offline"); // offline | connecting | waiting | paired
@@ -56,6 +69,7 @@ export default function GestureShare() {
   const [gesture, setGesture] = useState("none");
   const [remoteLive, setRemoteLive] = useState(false);
   const [flights, setFlights] = useState([]);
+  const [viewer, setViewer] = useState(null);
   const [toast, setToast] = useState("");
 
   const wsRef = useRef(null);
@@ -75,6 +89,7 @@ export default function GestureShare() {
   const dragRef = useRef(null);
   const gestureRef = useRef("none");
   const itemEls = useRef(new Map());
+  const blobRef = useRef(null);
 
   useEffect(() => {
     itemsRef.current = items;
@@ -138,6 +153,46 @@ export default function GestureShare() {
     link.click();
     link.remove();
   }, []);
+
+  const closeViewer = useCallback(() => {
+    if (blobRef.current) {
+      URL.revokeObjectURL(blobRef.current);
+      blobRef.current = null;
+    }
+    setViewer(null);
+  }, []);
+
+  const openViewer = useCallback(
+    async (item) => {
+      const kind = viewKind(item);
+      if (blobRef.current) {
+        URL.revokeObjectURL(blobRef.current);
+        blobRef.current = null;
+      }
+      if (kind === "image") return setViewer({ item, kind, src: item.url });
+      if (kind === "none") return setViewer({ item, kind });
+      try {
+        const blob = await (await fetch(item.url)).blob();
+        if (kind === "text") {
+          const LIMIT = 500_000;
+          return setViewer({ item, kind, text: await blob.slice(0, LIMIT).text(), truncated: blob.size > LIMIT });
+        }
+        const type = kind === "pdf" ? "application/pdf" : item.mime;
+        blobRef.current = URL.createObjectURL(new Blob([blob], { type }));
+        setViewer({ item, kind, src: blobRef.current });
+      } catch {
+        notify("Could not open that file");
+      }
+    },
+    [notify],
+  );
+
+  useEffect(() => {
+    if (!viewer) return;
+    const onKey = (e) => e.key === "Escape" && closeViewer();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [viewer, closeViewer]);
 
   const removeItem = useCallback((id) => {
     setItems((list) => list.filter((i) => i.id !== id));
@@ -395,7 +450,7 @@ export default function GestureShare() {
     const hoverStep = (stage, px, py, now) => {
       const pad = 10;
       const target =
-        [...stage.querySelectorAll("[data-act]")].find((el) => {
+        [...(stage.querySelector(".viewer") ?? stage).querySelectorAll("[data-act]")].find((el) => {
           const r = el.getBoundingClientRect();
           return px >= r.left - pad && px <= r.right + pad && py >= r.top - pad && py <= r.bottom + pad;
         }) ?? null;
@@ -717,11 +772,40 @@ export default function GestureShare() {
               else itemEls.current.delete(item.id);
             }}
             onPointerDown={(e) => onItemPointerDown(e, item.id)}
-            onSend={() => sendItem(item.id)}
-            onSave={() => saveItem(item)}
+            onView={() => openViewer(item)}
+            onDownload={() => saveItem(item)}
             onRemove={() => removeItem(item.id)}
           />
         ))}
+
+        {viewer && (
+          <div className="viewer" onPointerDown={(e) => e.stopPropagation()}>
+            <div className="viewer-bar">
+              <span className="viewer-name" title={viewer.item.name}>{viewer.item.name}</span>
+              <span className="size">{formatSize(viewer.item.size)}</span>
+              <button data-act="download" onClick={() => saveItem(viewer.item)} type="button">Download</button>
+              <button data-act="close" onClick={closeViewer} type="button">Close ✕</button>
+            </div>
+            <div className="viewer-body">
+              {viewer.kind === "image" && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={viewer.src} alt={viewer.item.name} />
+              )}
+              {viewer.kind === "pdf" && <iframe src={viewer.src} title={viewer.item.name} />}
+              {viewer.kind === "video" && <video src={viewer.src} controls playsInline />}
+              {viewer.kind === "audio" && <audio src={viewer.src} controls />}
+              {viewer.kind === "text" && (
+                <pre>
+                  {viewer.text}
+                  {viewer.truncated ? "\n\n… (shortened - download the file to see all of it)" : ""}
+                </pre>
+              )}
+              {viewer.kind === "none" && (
+                <p className="nopreview">No preview for this type of file. Use Download.</p>
+              )}
+            </div>
+          </div>
+        )}
 
         {flights.map((f) => (
           <div
@@ -740,8 +824,8 @@ export default function GestureShare() {
       <ul className="help">
         <li>✊ <b>Fist</b> over a file to grab it. It follows your hand.</li>
         <li>🖐 Take it to the <b>right edge of your video</b> (the blue strip appears) and <b>open your hand</b>, or flick it to the right, to send it. Open your hand anywhere else to just drop it.</li>
-        <li>☝️ <b>Point with your index finger</b> at <b>Send</b> or <b>Save</b> on a file and hold it there for a moment: the button fills up and presses itself.</li>
-        <li>You can also drag with the mouse, or click Send / Save.</li>
+        <li>☝️ <b>Point with your index finger</b> at <b>View</b> or <b>Download</b> on a file and hold it there for a moment: the button fills up and presses itself.</li>
+        <li>You can also drag a file with the mouse, or click View / Download.</li>
       </ul>
 
       {toast && <div className="toast" role="status">{toast}</div>}
@@ -764,7 +848,7 @@ function Preview({ item }) {
   );
 }
 
-function Item({ item, held, elRef, onPointerDown, onSend, onSave, onRemove }) {
+function Item({ item, held, elRef, onPointerDown, onView, onDownload, onRemove }) {
   return (
     <div
       ref={elRef}
@@ -778,8 +862,8 @@ function Item({ item, held, elRef, onPointerDown, onSend, onSave, onRemove }) {
         <span className="size">{formatSize(item.size)}</span>
       </div>
       <div className="actions">
-        <button data-act="send" onClick={onSend} type="button">Send</button>
-        <button data-act="save" onClick={onSave} type="button">Save</button>
+        <button data-act="view" onClick={onView} type="button">View</button>
+        <button data-act="download" onClick={onDownload} type="button">Download</button>
         <button data-act="remove" onClick={onRemove} type="button" aria-label="Remove">✕</button>
       </div>
     </div>
