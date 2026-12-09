@@ -1,11 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { classify, palmCenter } from "@/lib/gesture";
+import { classify, fingertip, palmCenter } from "@/lib/gesture";
 import { PeerLink } from "@/lib/peer";
 
 const MAX_BYTES = 10 * 1024 * 1024; // 10 MB per file
-const ITEM = 150; // item size in px
+const ITEM = 165; // item size in px
+const DWELL_MS = 700; // hold your fingertip on a button this long to press it
 const SEND_PANE_X = 0.7; // palm past 70% of YOUR video (right edge) + open hand = send
 const SEND_X = SEND_PANE_X * 0.5; // the same line, in whole-stage coordinates
 const FLICK = 1.3; // rightward video-widths per second that counts as a throw
@@ -127,6 +128,15 @@ export default function GestureShare() {
 
   const moveItem = useCallback((id, x, y) => {
     setItems((list) => list.map((i) => (i.id === id ? { ...i, x, y } : i)));
+  }, []);
+
+  const saveItem = useCallback((item) => {
+    const link = document.createElement("a");
+    link.href = item.url;
+    link.download = item.name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
   }, []);
 
   const removeItem = useCallback((id) => {
@@ -349,9 +359,14 @@ export default function GestureShare() {
     let lastStamp = 0;
     let fist = 0;
     let open = 0;
+    let point = 0;
     let missing = 0;
-    let smooth = null; // palm in camera-frame coordinates (0..1, mirrored)
+    let mode = "hand"; // "hand": palm moves files | "point": fingertip presses buttons
+    let smooth = null; // tracked point in camera-frame coordinates (0..1, mirrored)
     let holdPos = null;
+    let dwellEl = null;
+    let dwellStart = 0;
+    let dwellDone = false;
     const trail = [];
 
     const release = (send) => {
@@ -361,8 +376,44 @@ export default function GestureShare() {
       holdPos = null;
       setHeldId(null);
       if (!id || !pos) return;
-      if (send) sendItem(id, pos);
-      else moveItem(id, pos.x, pos.y);
+      // If sending is not possible (friend not connected), put the file back on
+      // your own side instead of leaving it stuck on the line.
+      if (send && sendItem(id, pos)) return;
+      moveItem(id, send ? Math.min(pos.x, 0.3) : pos.x, pos.y);
+    };
+
+    const clearDwell = () => {
+      if (dwellEl) {
+        dwellEl.classList.remove("hot");
+        dwellEl.style.removeProperty("--dwell");
+      }
+      dwellEl = null;
+      dwellDone = false;
+    };
+
+    // Fingertip hovering a Send / Save / remove button: fill it up, then press it.
+    const hoverStep = (stage, px, py, now) => {
+      const pad = 10;
+      const target =
+        [...stage.querySelectorAll("[data-act]")].find((el) => {
+          const r = el.getBoundingClientRect();
+          return px >= r.left - pad && px <= r.right + pad && py >= r.top - pad && py <= r.bottom + pad;
+        }) ?? null;
+
+      if (target !== dwellEl) {
+        clearDwell();
+        dwellEl = target;
+        dwellStart = now;
+        target?.classList.add("hot");
+        return;
+      }
+      if (!target || dwellDone) return;
+      const progress = Math.min(1, (now - dwellStart) / DWELL_MS);
+      target.style.setProperty("--dwell", `${progress * 100}%`);
+      if (progress >= 1) {
+        dwellDone = true; // must leave the button before it can fire again
+        target.click();
+      }
     };
 
     function schedule() {
@@ -386,18 +437,56 @@ export default function GestureShare() {
       if (!hand) {
         missing++;
         cursor.style.opacity = "0";
+        clearDwell();
         if (gestureRef.current !== "none") {
           gestureRef.current = "none";
           setGesture("none");
         }
-        if (missing > 12 && holdRef.current) release(false);
+        if (holdRef.current) {
+          // Hand left the picture at the right edge while holding a file: that
+          // is a throw. Anywhere else, give it a moment, then just drop it.
+          if (missing > 4 && holdPos && holdPos.x >= SEND_X) release(true);
+          else if (missing > 12) release(false);
+        }
         return;
       }
       missing = 0;
 
+      const g = classify(hand);
+      if (g === "fist") {
+        fist++;
+        open = 0;
+        point = 0;
+      } else if (g === "open") {
+        open++;
+        fist = 0;
+        point = 0;
+      } else if (g === "point") {
+        point++;
+        fist = 0;
+        open = 0;
+      } else {
+        fist = 0;
+        open = 0;
+        point = 0;
+      }
+      if (gestureRef.current !== g) {
+        gestureRef.current = g;
+        setGesture(g);
+      }
+
+      // Pointing with the index finger switches the dot to the fingertip.
+      const nextMode = point >= 3 ? "point" : "hand";
+      if (nextMode !== mode) {
+        mode = nextMode;
+        smooth = null;
+        trail.length = 0;
+        cursor.classList.toggle("point", mode === "point");
+      }
+
       // Smoothing that eases off as you move: steady hands are de-jittered,
       // fast hands are followed almost 1:1 so the dot does not lag behind.
-      const raw = palmCenter(hand);
+      const raw = mode === "point" ? fingertip(hand) : palmCenter(hand);
       const now = performance.now();
       if (!smooth) {
         smooth = raw;
@@ -411,29 +500,21 @@ export default function GestureShare() {
       trail.push({ t: now, x: smooth.x, y: smooth.y });
       while (trail.length > 1 && now - trail[0].t > 220) trail.shift();
 
-      const g = classify(hand);
-      if (g === "fist") {
-        fist++;
-        open = 0;
-      } else if (g === "open") {
-        open++;
-        fist = 0;
-      } else {
-        fist = 0;
-        open = 0;
-      }
-      if (gestureRef.current !== g) {
-        gestureRef.current = g;
-        setGesture(g);
-      }
-
-      // Your video fills the LEFT half of the stage, so the palm's place in the
-      // camera frame maps onto that half: the dot sits right on your palm.
+      // Your video fills the LEFT half of the stage, so the tracked point's place
+      // in the camera frame maps onto that half: the dot sits right on your hand.
       const sx = smooth.x * 0.5;
       const sy = smooth.y;
-      const { width, height } = stage.getBoundingClientRect();
+      const rect = stage.getBoundingClientRect();
+      const { width, height } = rect;
       cursor.style.opacity = "1";
       cursor.style.transform = `translate(${sx * width}px, ${sy * height}px)`;
+
+      if (mode === "point") {
+        if (holdRef.current) release(false); // let go of the file where it is
+        hoverStep(stage, rect.left + sx * width, rect.top + sy * height, now);
+        return;
+      }
+      clearDwell();
 
       if (!holdRef.current) {
         if (fist >= 3) {
@@ -459,6 +540,12 @@ export default function GestureShare() {
         el.style.top = `${sy * 100}%`;
       }
 
+      // The file touches the middle line: send it, no matter what the hand is doing.
+      if (sx * width + ITEM / 2 >= width / 2) {
+        release(true);
+        return;
+      }
+
       if (open >= 3) {
         const first = trail[0];
         const last = trail[trail.length - 1];
@@ -471,6 +558,7 @@ export default function GestureShare() {
     schedule();
     return () => {
       stopped = true;
+      clearDwell();
       if (useFrameCallback) video.cancelVideoFrameCallback(handle);
       else cancelAnimationFrame(handle);
     };
@@ -502,7 +590,8 @@ export default function GestureShare() {
     if (!id) return;
     dragRef.current = null;
     setHeldId(null);
-    if (stagePoint(event).x > SEND_X) sendItem(id);
+    const { x, y } = stagePoint(event);
+    if (x > SEND_X && !sendItem(id)) moveItem(id, Math.min(x, 0.3), y);
   };
 
   /* ---------- render ---------- */
@@ -576,7 +665,7 @@ export default function GestureShare() {
           )}
           <span className={`pill gesture ${gesture}`}>
             {cam === "on"
-              ? { fist: "✊ Fist - grabbing", open: "🖐 Open hand", other: "Hand seen", none: "No hand" }[gesture]
+              ? { fist: "✊ Fist - grabbing", open: "🖐 Open hand", point: "☝️ Pointing", other: "Hand seen", none: "No hand" }[gesture]
               : "Camera off"}
           </span>
         </div>
@@ -616,7 +705,7 @@ export default function GestureShare() {
         </div>
 
         <div className="divider" />
-        {heldId && <div className="sendhint">Release to send →</div>}
+        {heldId && <div className="sendhint">Send zone →</div>}
 
         {items.map((item) => (
           <Item
@@ -629,6 +718,7 @@ export default function GestureShare() {
             }}
             onPointerDown={(e) => onItemPointerDown(e, item.id)}
             onSend={() => sendItem(item.id)}
+            onSave={() => saveItem(item)}
             onRemove={() => removeItem(item.id)}
           />
         ))}
@@ -650,7 +740,8 @@ export default function GestureShare() {
       <ul className="help">
         <li>✊ <b>Fist</b> over a file to grab it. It follows your hand.</li>
         <li>🖐 Take it to the <b>right edge of your video</b> (the blue strip appears) and <b>open your hand</b>, or flick it to the right, to send it. Open your hand anywhere else to just drop it.</li>
-        <li>You can also drag with the mouse, or press Send on a file.</li>
+        <li>☝️ <b>Point with your index finger</b> at <b>Send</b> or <b>Save</b> on a file and hold it there for a moment: the button fills up and presses itself.</li>
+        <li>You can also drag with the mouse, or click Send / Save.</li>
       </ul>
 
       {toast && <div className="toast" role="status">{toast}</div>}
@@ -673,7 +764,7 @@ function Preview({ item }) {
   );
 }
 
-function Item({ item, held, elRef, onPointerDown, onSend, onRemove }) {
+function Item({ item, held, elRef, onPointerDown, onSend, onSave, onRemove }) {
   return (
     <div
       ref={elRef}
@@ -687,11 +778,9 @@ function Item({ item, held, elRef, onPointerDown, onSend, onRemove }) {
         <span className="size">{formatSize(item.size)}</span>
       </div>
       <div className="actions">
-        <button onClick={onSend} type="button">Send</button>
-        {!item.mine && (
-          <a className="button" href={item.url} download={item.name}>Save</a>
-        )}
-        <button onClick={onRemove} type="button" aria-label="Remove">✕</button>
+        <button data-act="send" onClick={onSend} type="button">Send</button>
+        <button data-act="save" onClick={onSave} type="button">Save</button>
+        <button data-act="remove" onClick={onRemove} type="button" aria-label="Remove">✕</button>
       </div>
     </div>
   );

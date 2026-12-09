@@ -80,7 +80,7 @@ button:disabled { opacity: 0.6; cursor: default; }
 .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .size { color: var(--muted); white-space: nowrap; }
 .actions { display: flex; gap: 4px; }
-.actions button, .actions .button { flex: 1; padding: 3px 6px; font-size: 12px; text-align: center; }
+.actions button { flex: 1; padding: 7px 6px; font-size: 13px; text-align: center; }
 .actions button:last-child { flex: 0 0 auto; }
 
 .cursor {
@@ -111,3 +111,10 @@ button:disabled { opacity: 0.6; cursor: default; }
   background: var(--panel); border: 1px solid var(--border); border-radius: 999px;
   padding: 10px 18px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); z-index: 50;
 }
+
+/* finger-pointing: the button fills up while the fingertip rests on it */
+.actions button.hot {
+  border-color: var(--accent);
+  background: linear-gradient(90deg, rgba(106, 163, 255, 0.65) var(--dwell, 0%), transparent var(--dwell, 0%));
+}
+.cursor.point { width: 18px; height: 18px; margin: -9px 0 0 -9px; background: var(--accent); border-color: #fff; }
