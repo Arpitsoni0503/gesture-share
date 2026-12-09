@@ -1,0 +1,17 @@
+# Render Blueprint: deploys the WebSocket relay (the page itself goes on Vercel).
+services:
+  - type: web
+    name: gesture-share-relay
+    runtime: node
+    rootDir: backend
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: 22
+      - key: ALLOWED_ORIGINS
+        sync: false # set to your Vercel URL, e.g. https://gesture-share.vercel.app

@@ -1,0 +1,16 @@
+{
+  "name": "gesture-share-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Tiny WebSocket relay that passes files between two browsers in the same room",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
