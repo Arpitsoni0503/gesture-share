@@ -15,7 +15,7 @@ const PORT = Number(process.env.PORT ?? 3005);
 const PROXY = Boolean(process.env.FRONTEND_URL) || process.env.NODE_ENV !== "production";
 const FRONTEND = new URL(process.env.FRONTEND_URL ?? "http://127.0.0.1:3004");
 // Optional comma-separated list of page origins allowed to open a WebSocket,
-// e.g. https://gesture-share.vercel.app
+// e.g. https://gesture-share.vercel.app  ("*" allows any site; empty = no check)
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS ?? "")
   .split(",")
   .map((o) => o.trim().replace(/\/+$/, ""))
@@ -69,7 +69,8 @@ server.on("upgrade", (req, socket, head) => {
     return;
   }
   const origin = req.headers.origin;
-  if (ALLOWED_ORIGINS.length && !(origin && ALLOWED_ORIGINS.includes(origin))) {
+  const anyOrigin = ALLOWED_ORIGINS.includes("*");
+  if (ALLOWED_ORIGINS.length && !anyOrigin && !(origin && ALLOWED_ORIGINS.includes(origin))) {
     socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
     socket.destroy();
     return;
