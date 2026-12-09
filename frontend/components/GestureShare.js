@@ -1,15 +1,29 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { classify, fingertip, palmCenter } from "@/lib/gesture";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { classify, fingertip, palmCenter, videoToPane } from "@/lib/gesture";
 import { PeerLink } from "@/lib/peer";
 
 const MAX_BYTES = 10 * 1024 * 1024; // 10 MB per file
-const ITEM = 165; // item size in px
+const ITEM_WIDE = 165; // card size in px, side-by-side layout
+const ITEM_NARROW = 132; // card size in px, stacked layout (phones)
 const DWELL_MS = 700; // hold your fingertip on a button this long to press it
-const SEND_PANE_X = 0.7; // palm past 70% of YOUR video (right edge) + open hand = send
-const SEND_X = SEND_PANE_X * 0.5; // the same line, in whole-stage coordinates
-const FLICK = 1.3; // rightward video-widths per second that counts as a throw
+const SEND_PANE = 0.7; // hand past 70% of YOUR video, toward your friend, + open hand = send
+const SEND_AT = SEND_PANE * 0.5; // the same line, in whole-stage coordinates
+const FLICK = 1.3; // video-sizes per second toward your friend that counts as a throw
+
+// Side by side ("row"): you left, friend right. On phones ("col"): you on top, friend
+// below. Keep this query in step with how the stage is laid out in the CSS.
+const NARROW_QUERY = "(max-width: 720px)";
+const subscribeNarrow = (callback) => {
+  const media = window.matchMedia(NARROW_QUERY);
+  media.addEventListener("change", callback);
+  return () => media.removeEventListener("change", callback);
+};
+const getNarrow = () => window.matchMedia(NARROW_QUERY).matches;
+const getNarrowOnServer = () => false;
+// The axis that points toward your friend: x in "row", y in "col".
+const along = (layout, p) => (layout === "col" ? p.y : p.x);
 const ROOM_RE = /^[A-Za-z0-9-]{3,32}$/;
 
 function relayUrl(room) {
@@ -90,10 +104,18 @@ export default function GestureShare() {
   const gestureRef = useRef("none");
   const itemEls = useRef(new Map());
   const blobRef = useRef(null);
+  const narrow = useSyncExternalStore(subscribeNarrow, getNarrow, getNarrowOnServer);
+  const layoutRef = useRef("row");
+  const itemSizeRef = useRef(ITEM_WIDE);
+  const itemSize = narrow ? ITEM_NARROW : ITEM_WIDE;
 
   useEffect(() => {
     itemsRef.current = items;
   }, [items]);
+  useEffect(() => {
+    layoutRef.current = narrow ? "col" : "row";
+    itemSizeRef.current = narrow ? ITEM_NARROW : ITEM_WIDE;
+  }, [narrow]);
   useEffect(() => {
     statusRef.current = status;
   }, [status]);
@@ -131,8 +153,8 @@ export default function GestureShare() {
             mime: file.type || "application/octet-stream",
             size: file.size,
             url,
-            x: 0.1 + (n % 3) * 0.13,
-            y: 0.35 + (n % 3) * 0.14,
+            x: layoutRef.current === "col" ? 0.25 + (n % 3) * 0.25 : 0.1 + (n % 3) * 0.13,
+            y: layoutRef.current === "col" ? 0.2 + (n % 2) * 0.1 : 0.35 + (n % 3) * 0.14,
             mine: true,
           },
         ]);
@@ -223,10 +245,10 @@ export default function GestureShare() {
       removeItem(id);
       const origin = pos ?? { x: item.x, y: item.y };
       const rect = stageRef.current?.getBoundingClientRect();
-      setFlights((list) => [
-        ...list,
-        { id: newId(), item: { ...item, ...origin }, dx: ((rect ? 0.75 - origin.x : 0.4) * (rect?.width ?? 800)) },
-      ]);
+      const col = layoutRef.current === "col";
+      const dx = !col && rect ? (0.75 - origin.x) * rect.width : 0;
+      const dy = col && rect ? (0.75 - origin.y) * rect.height : 0;
+      setFlights((list) => [...list, { id: newId(), item: { ...item, ...origin }, dx, dy }]);
       // send() returns immediately; the bytes are still uploading until the
       // socket's buffer drains, which can take a while on a slow connection.
       if (ws.bufferedAmount > 0) {
@@ -259,8 +281,8 @@ export default function GestureShare() {
           mime,
           size: Number(msg.size) || 0,
           url: data,
-          x: 0.25,
-          y: 0.45,
+          x: layoutRef.current === "col" ? 0.5 : 0.25,
+          y: layoutRef.current === "col" ? 0.22 : 0.45,
           mine: false,
         },
       ]);
@@ -386,11 +408,17 @@ export default function GestureShare() {
 
       const { FilesetResolver, HandLandmarker } = await import("@mediapipe/tasks-vision");
       const fileset = await FilesetResolver.forVisionTasks("/mediapipe");
-      landmarkerRef.current = await HandLandmarker.createFromOptions(fileset, {
-        baseOptions: { modelAssetPath: "/models/hand_landmarker.task", delegate: "GPU" },
+      const options = (delegate) => ({
+        baseOptions: { modelAssetPath: "/models/hand_landmarker.task", delegate },
         runningMode: "VIDEO",
         numHands: 1,
       });
+      try {
+        landmarkerRef.current = await HandLandmarker.createFromOptions(fileset, options("GPU"));
+      } catch {
+        // some phones cannot run the GPU path; the CPU one is slower but works
+        landmarkerRef.current = await HandLandmarker.createFromOptions(fileset, options("CPU"));
+      }
       setCam("on");
     } catch (err) {
       streamRef.current?.getTracks().forEach((t) => t.stop());
@@ -434,7 +462,8 @@ export default function GestureShare() {
       // If sending is not possible (friend not connected), put the file back on
       // your own side instead of leaving it stuck on the line.
       if (send && sendItem(id, pos)) return;
-      moveItem(id, send ? Math.min(pos.x, 0.3) : pos.x, pos.y);
+      const col = layoutRef.current === "col";
+      moveItem(id, send && !col ? Math.min(pos.x, 0.3) : pos.x, send && col ? Math.min(pos.y, 0.3) : pos.y);
     };
 
     const clearDwell = () => {
@@ -500,7 +529,7 @@ export default function GestureShare() {
         if (holdRef.current) {
           // Hand left the picture at the right edge while holding a file: that
           // is a throw. Anywhere else, give it a moment, then just drop it.
-          if (missing > 4 && holdPos && holdPos.x >= SEND_X) release(true);
+          if (missing > 4 && holdPos && along(layoutRef.current, holdPos) >= SEND_AT) release(true);
           else if (missing > 12) release(false);
         }
         return;
@@ -552,15 +581,24 @@ export default function GestureShare() {
         smooth = { x: smooth.x + (raw.x - smooth.x) * alpha, y: smooth.y + (raw.y - smooth.y) * alpha };
       }
       lastStamp = now;
-      trail.push({ t: now, x: smooth.x, y: smooth.y });
-      while (trail.length > 1 && now - trail[0].t > 220) trail.shift();
 
-      // Your video fills the LEFT half of the stage, so the tracked point's place
-      // in the camera frame maps onto that half: the dot sits right on your hand.
-      const sx = smooth.x * 0.5;
-      const sy = smooth.y;
+      // Where that is on screen. The video is shown with object-fit: cover inside
+      // YOUR pane (left half, or top half on phones), so map the camera frame onto
+      // what is really visible: the dot then sits right on your hand.
       const rect = stage.getBoundingClientRect();
       const { width, height } = rect;
+      const col = layoutRef.current === "col";
+      const pane = videoToPane(
+        smooth,
+        video.videoWidth || 640,
+        video.videoHeight || 480,
+        col ? width : width / 2,
+        col ? height / 2 : height,
+      );
+      trail.push({ t: now, x: pane.x, y: pane.y });
+      while (trail.length > 1 && now - trail[0].t > 220) trail.shift();
+      const sx = col ? pane.x : pane.x * 0.5;
+      const sy = col ? pane.y * 0.5 : pane.y;
       cursor.style.opacity = "1";
       cursor.style.transform = `translate(${sx * width}px, ${sy * height}px)`;
 
@@ -573,7 +611,7 @@ export default function GestureShare() {
 
       if (!holdRef.current) {
         if (fist >= 3) {
-          const reach = ITEM / 2 + 25;
+          const reach = itemSizeRef.current / 2 + 25;
           const hit = [...itemsRef.current].reverse().find(
             (i) =>
               Math.abs(i.x * width - sx * width) < reach &&
@@ -596,7 +634,9 @@ export default function GestureShare() {
       }
 
       // The file touches the middle line: send it, no matter what the hand is doing.
-      if (sx * width + ITEM / 2 >= width / 2) {
+      const half = itemSizeRef.current / 2;
+      const touching = col ? sy * height + half >= height / 2 : sx * width + half >= width / 2;
+      if (touching) {
         release(true);
         return;
       }
@@ -605,8 +645,9 @@ export default function GestureShare() {
         const first = trail[0];
         const last = trail[trail.length - 1];
         const seconds = Math.max((last.t - first.t) / 1000, 0.05);
-        const rightward = (last.x - first.x) / seconds;
-        release(smooth.x > SEND_PANE_X || rightward > FLICK);
+        const axis = col ? "y" : "x";
+        const toward = (last[axis] - first[axis]) / seconds;
+        release(pane[axis] > SEND_PANE || toward > FLICK);
       }
     }
 
@@ -646,7 +687,10 @@ export default function GestureShare() {
     dragRef.current = null;
     setHeldId(null);
     const { x, y } = stagePoint(event);
-    if (x > SEND_X && !sendItem(id)) moveItem(id, Math.min(x, 0.3), y);
+    const col = layoutRef.current === "col";
+    if ((col ? y : x) > SEND_AT && !sendItem(id)) {
+      moveItem(id, col ? x : Math.min(x, 0.3), col ? Math.min(y, 0.3) : y);
+    }
   };
 
   /* ---------- render ---------- */
@@ -663,8 +707,9 @@ export default function GestureShare() {
       <header>
         <h1>Gesture Share</h1>
         <p>
-          You are on the left, your friend is on the right. Grab a file with your fist, take it to
-          the right edge of your video and open your hand: it flies to your friend&apos;s screen.
+          {narrow ? "You are on top, your friend is below." : "You are on the left, your friend is on the right."}{" "}
+          Grab a file with your fist, take it to the {narrow ? "bottom" : "right"} edge of your video and
+          open your hand: it flies to your friend&apos;s screen.
         </p>
       </header>
 
@@ -727,7 +772,7 @@ export default function GestureShare() {
       </section>
 
       <div
-        className="stage"
+        className={`stage ${narrow ? "col" : ""}`}
         ref={stageRef}
         onPointerMove={onStagePointerMove}
         onPointerUp={onStagePointerUp}
@@ -760,13 +805,14 @@ export default function GestureShare() {
         </div>
 
         <div className="divider" />
-        {heldId && <div className="sendhint">Send zone →</div>}
+        {heldId && <div className="sendhint">Send zone {narrow ? "↓" : "→"}</div>}
 
         {items.map((item) => (
           <Item
             key={item.id}
             item={item}
             held={heldId === item.id}
+            size={itemSize}
             elRef={(el) => {
               if (el) itemEls.current.set(item.id, el);
               else itemEls.current.delete(item.id);
@@ -781,10 +827,11 @@ export default function GestureShare() {
         {viewer && (
           <div className="viewer" onPointerDown={(e) => e.stopPropagation()}>
             <div className="viewer-bar">
+              {/* Buttons first: your hand can only reach your own half of the screen */}
+              <button data-act="close" onClick={closeViewer} type="button">✕ Close</button>
+              <button data-act="download" onClick={() => saveItem(viewer.item)} type="button">Download</button>
               <span className="viewer-name" title={viewer.item.name}>{viewer.item.name}</span>
               <span className="size">{formatSize(viewer.item.size)}</span>
-              <button data-act="download" onClick={() => saveItem(viewer.item)} type="button">Download</button>
-              <button data-act="close" onClick={closeViewer} type="button">Close ✕</button>
             </div>
             <div className="viewer-body">
               {viewer.kind === "image" && (
@@ -811,7 +858,7 @@ export default function GestureShare() {
           <div
             key={f.id}
             className="flight"
-            style={{ left: `${f.item.x * 100}%`, top: `${f.item.y * 100}%`, width: ITEM, height: ITEM, "--dx": `${f.dx}px` }}
+            style={{ left: `${f.item.x * 100}%`, top: `${f.item.y * 100}%`, width: itemSize, height: itemSize, "--dx": `${f.dx}px`, "--dy": `${f.dy}px` }}
             onAnimationEnd={() => setFlights((list) => list.filter((x) => x.id !== f.id))}
           >
             <Preview item={f.item} />
@@ -823,7 +870,7 @@ export default function GestureShare() {
 
       <ul className="help">
         <li>✊ <b>Fist</b> over a file to grab it. It follows your hand.</li>
-        <li>🖐 Take it to the <b>right edge of your video</b> (the blue strip appears) and <b>open your hand</b>, or flick it to the right, to send it. Open your hand anywhere else to just drop it.</li>
+        <li>🖐 Take it to the <b>{narrow ? "bottom" : "right"} edge of your video</b> (the blue strip appears) and <b>open your hand</b>, or flick it {narrow ? "down" : "to the right"}, to send it. Open your hand anywhere else to just drop it.</li>
         <li>☝️ <b>Point with your index finger</b> at <b>View</b> or <b>Download</b> on a file and hold it there for a moment: the button fills up and presses itself.</li>
         <li>You can also drag a file with the mouse, or click View / Download.</li>
       </ul>
@@ -848,12 +895,12 @@ function Preview({ item }) {
   );
 }
 
-function Item({ item, held, elRef, onPointerDown, onView, onDownload, onRemove }) {
+function Item({ item, held, size, elRef, onPointerDown, onView, onDownload, onRemove }) {
   return (
     <div
       ref={elRef}
       className={`item ${held ? "held" : ""} ${item.mine ? "" : "arrived"}`}
-      style={{ left: `${item.x * 100}%`, top: `${item.y * 100}%`, width: ITEM, height: ITEM }}
+      style={{ left: `${item.x * 100}%`, top: `${item.y * 100}%`, width: size, height: size }}
       onPointerDown={onPointerDown}
     >
       <Preview item={item} />

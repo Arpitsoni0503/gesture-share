@@ -46,7 +46,7 @@ button:disabled { opacity: 0.6; cursor: default; }
 .stage {
   position: relative; width: 100%; aspect-ratio: 8 / 3; overflow: hidden;
   display: grid; grid-template-columns: 1fr 1fr;
-  background: #0e1118; border: 1px solid var(--border); border-radius: 14px; touch-action: none;
+  background: #0e1118; border: 1px solid var(--border); border-radius: 14px;
 }
 .pane { position: relative; overflow: hidden; background: radial-gradient(circle at 30% 20%, #1a2030, #0e1118); }
 .pane video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity 0.3s; }
@@ -101,7 +101,7 @@ button:disabled { opacity: 0.6; cursor: default; }
   display: flex; padding: 8px; background: var(--panel); border: 1px solid var(--accent);
   border-radius: 12px; animation: fly 0.6s ease-in forwards;
 }
-@keyframes fly { to { transform: translate(calc(-50% + var(--dx)), -50%) scale(0.5); opacity: 0; } }
+@keyframes fly { to { transform: translate(calc(-50% + var(--dx, 0px)), calc(-50% + var(--dy, 0px))) scale(0.5); opacity: 0; } }
 
 .help { color: var(--muted); font-size: 14px; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
 .help b { color: var(--text); }
@@ -132,3 +132,35 @@ button:disabled { opacity: 0.6; cursor: default; }
 .viewer-body iframe { background: #fff; }
 .viewer-body pre { width: 100%; height: 100%; overflow: auto; padding: 14px; border: 1px solid var(--border); border-radius: 8px; background: #0b0d12; font: 13px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .nopreview { color: var(--muted); }
+
+/* ---------- phones: stack the two cameras (you on top, friend below) ---------- */
+.stage.col { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; aspect-ratio: 2 / 3; }
+.stage.col .divider { top: 50%; bottom: auto; left: 0; right: 0; width: auto; height: 0; border-left: 0; border-top: 2px dashed var(--accent); }
+.stage.col .sendhint {
+  top: 35%; bottom: auto; left: 0; width: auto; right: 0; height: 15%;
+  background: linear-gradient(180deg, rgba(106, 163, 255, 0), rgba(106, 163, 255, 0.35));
+}
+.stage.col .item.arrived { animation-name: arrive-col; }
+@keyframes arrive-col { from { transform: translate(-50%, 250%) scale(0.4); opacity: 0; } to { transform: translate(-50%, -50%) scale(1); opacity: 1; } }
+
+@media (max-width: 720px) {
+  .app { padding: 14px 12px 40px; gap: 12px; }
+  header h1 { font-size: 24px; }
+  header p { font-size: 14px; }
+  .controls { gap: 10px; }
+  .group { width: 100%; }
+  .group input:not([type]) { flex: 1; min-width: 0; width: auto; }
+  button, .button { min-height: 44px; padding: 8px 14px; }
+  .group .pill { flex: 1 1 100%; text-align: center; }
+  .item { padding: 6px; gap: 4px; }
+  .item .meta { font-size: 11px; }
+  .actions button { min-height: 32px; padding: 6px 2px; font-size: 11px; }
+  .file { font-size: 18px; }
+  .viewer-bar { flex-wrap: wrap; padding: 8px 10px; }
+  .viewer-bar button { flex: 1; padding: 10px 8px; }
+  .viewer-name { flex: 1 1 100%; order: 3; }
+  .viewer-bar .size { order: 4; }
+  .viewer-body { padding: 8px; }
+  .help { font-size: 13px; }
+  .toast { width: calc(100% - 24px); text-align: center; border-radius: 14px; }
+}

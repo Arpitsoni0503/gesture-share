@@ -38,3 +38,17 @@ export function palmCenter(landmarks) {
 export function fingertip(landmarks) {
   return { x: 1 - landmarks[8].x, y: landmarks[8].y };
 }
+
+/**
+ * Where a point in the camera frame (0..1) lands inside the pane that shows the
+ * video with object-fit: cover. A camera that is not the same shape as the pane
+ * (phones, 16:9 laptop cameras) is cropped, so this keeps the dot on the hand.
+ */
+export function videoToPane(p, videoW, videoH, paneW, paneH) {
+  const scale = Math.max(paneW / videoW, paneH / videoH);
+  const clamp = (n) => Math.min(1, Math.max(0, n));
+  return {
+    x: clamp((p.x * videoW * scale + (paneW - videoW * scale) / 2) / paneW),
+    y: clamp((p.y * videoH * scale + (paneH - videoH * scale) / 2) / paneH),
+  };
+}
