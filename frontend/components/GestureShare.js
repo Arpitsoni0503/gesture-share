@@ -12,9 +12,14 @@ const FLICK = 1.3; // rightward video-widths per second that counts as a throw
 const ROOM_RE = /^[A-Za-z0-9-]{3,32}$/;
 
 function relayUrl(room) {
-  // Deployed: set NEXT_PUBLIC_RELAY_URL (e.g. wss://my-relay.onrender.com) at build time.
-  const configured = process.env.NEXT_PUBLIC_RELAY_URL;
-  if (configured) return `${configured.replace(/\/+$/, "")}/ws?room=${encodeURIComponent(room)}`;
+  // Deployed: set NEXT_PUBLIC_RELAY_URL to the relay's address. Only the host is
+  // used, so wss://host, https://host or a mistyped scheme all work.
+  const configured = process.env.NEXT_PUBLIC_RELAY_URL?.trim();
+  if (configured) {
+    const host = configured.replace(/^[a-z]*:\/\//i, "").replace(/\/+$/, "");
+    const scheme = /^(localhost|127\.)/.test(host) ? "ws" : "wss";
+    return `${scheme}://${host}/ws?room=${encodeURIComponent(room)}`;
+  }
 
   const proto = window.location.protocol === "https:" ? "wss" : "ws";
   // Local: on :3004 the relay is a separate port. Anywhere else (e.g. through the
