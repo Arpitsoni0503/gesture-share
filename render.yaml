@@ -15,3 +15,7 @@ services:
         value: 22
       - key: ALLOWED_ORIGINS
         sync: false # set to your Vercel URL, e.g. https://gesture-share.vercel.app
+      - key: METERED_DOMAIN
+        sync: false # TURN relay so video/voice work across networks (see README)
+      - key: METERED_API_KEY
+        sync: false

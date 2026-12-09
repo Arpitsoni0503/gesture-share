@@ -5,9 +5,7 @@
 // Uses the "perfect negotiation" pattern so both sides can add or remove their
 // camera at any time without the two offers clashing.
 
-const CONFIG = {
-  iceServers: [{ urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] }],
-};
+const DEFAULT_ICE = [{ urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] }];
 
 export class PeerLink {
   /**
@@ -17,16 +15,19 @@ export class PeerLink {
    * @param {(stream: MediaStream) => void} o.onRemoteStream
    * @param {(active: boolean) => void} o.onRemoteActive  friend's video is flowing / stopped
    * @param {(stream: MediaStream) => void} [o.onRemoteAudio]  friend's microphone arrived
+   * @param {(state: string) => void} [o.onLinkState]  "connecting" | "connected" | "failed"
+   * @param {RTCIceServer[]} [o.iceServers]  STUN/TURN servers from the relay
    */
-  constructor({ id, send, onRemoteStream, onRemoteActive, onRemoteAudio }) {
+  constructor({ id, send, onRemoteStream, onRemoteActive, onRemoteAudio, onLinkState, iceServers }) {
     this.id = id;
     this.send = send;
     this.onRemoteStream = onRemoteStream;
     this.onRemoteActive = onRemoteActive;
     this.onRemoteAudio = onRemoteAudio;
+    this.onLinkState = onLinkState;
     this.makingOffer = false;
     this.ignoreOffer = false;
-    this.pc = new RTCPeerConnection(CONFIG);
+    this.pc = new RTCPeerConnection({ iceServers: iceServers?.length ? iceServers : DEFAULT_ICE });
 
     this.pc.onnegotiationneeded = async () => {
       try {
@@ -42,6 +43,15 @@ export class PeerLink {
 
     this.pc.onicecandidate = ({ candidate }) => {
       if (candidate) this.send({ type: "signal", from: this.id, candidate });
+    };
+
+    this.pc.oniceconnectionstatechange = () => {
+      const st = this.pc.iceConnectionState;
+      if (st === "connected" || st === "completed") this.onLinkState?.("connected");
+      else if (st === "failed") {
+        this.onLinkState?.("failed");
+        this.pc.restartIce(); // try again with fresh candidates
+      } else if (st === "disconnected") this.onLinkState?.("connecting");
     };
 
     // "Is the friend's camera live?" is decided by whether decoded video frames
@@ -143,6 +153,7 @@ export class PeerLink {
     clearInterval(this.timer);
     this.pc.onnegotiationneeded = null;
     this.pc.onicecandidate = null;
+    this.pc.oniceconnectionstatechange = null;
     this.pc.ontrack = null;
     this.pc.close();
   }

@@ -76,7 +76,29 @@ Mouse fallback: drag a file onto the right half, or press Send.
 
 10 MB per file, 2 people per room.
 
-The cameras are sent browser-to-browser (WebRTC, using Google's public STUN
-servers); the relay only sets the call up. On a very strict network or
-corporate firewall the video can fail to connect, and a TURN server would be
-needed. File transfer still works either way.
+## Video and voice across different networks (TURN)
+
+Camera and voice go browser-to-browser (WebRTC). The relay only sets the call
+up. When you and your friend are on different networks (home Wi-Fi vs mobile
+data, office, etc.) a direct path often can't be found, and a **TURN server**
+must relay the media. Without one you will see "Your two networks can't connect
+directly" in the friend's pane. File sending still works, because files go
+through the relay.
+
+Set it up once, on the relay (Render > gesture-share-relay > Environment):
+
+**Option A: metered.ca (free tier, simplest)**
+1. Sign up at https://www.metered.ca and create an app. Note the app domain
+   (like `yourapp.metered.live`) and an API key.
+2. Add `METERED_DOMAIN` = that domain and `METERED_API_KEY` = the key.
+
+**Option B: Cloudflare Realtime TURN**
+Create a TURN key in the Cloudflare dashboard, then add `CLOUDFLARE_TURN_KEY_ID`
+and `CLOUDFLARE_TURN_API_TOKEN`.
+
+**Option C: your own TURN server (e.g. coturn)**
+Add `TURN_URLS` (comma list), `TURN_USERNAME` and `TURN_CREDENTIAL`.
+
+Save, let Render redeploy, and both of you reload the page. The relay hands the
+TURN credentials to the browsers when they connect; the log line "TURN relay
+configured" confirms it is active.

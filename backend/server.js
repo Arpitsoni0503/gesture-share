@@ -24,6 +24,60 @@ const MAX_PAYLOAD = 16 * 1024 * 1024; // a 10 MB file is ~13.4 MB as base64
 const MAX_PEERS = 2;
 const ROOM_RE = /^[A-Za-z0-9-]{3,32}$/;
 
+const STUN = { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] };
+let iceCache = { at: 0, servers: [STUN] };
+
+// Video and voice go straight between the two browsers. Across different networks
+// that often needs a TURN relay. Configure ONE of these on the host:
+//   CLOUDFLARE_TURN_KEY_ID + CLOUDFLARE_TURN_API_TOKEN   (Cloudflare Realtime TURN)
+//   METERED_DOMAIN + METERED_API_KEY                     (metered.ca)
+//   TURN_URLS (comma list) + TURN_USERNAME + TURN_CREDENTIAL   (any TURN server)
+async function loadIceServers() {
+  const env = process.env;
+  const servers = [STUN];
+  try {
+    if (env.CLOUDFLARE_TURN_KEY_ID && env.CLOUDFLARE_TURN_API_TOKEN) {
+      const r = await fetch(
+        `https://rtc.live.cloudflare.com/v1/turn/keys/${env.CLOUDFLARE_TURN_KEY_ID}/credentials/generate-ice-servers`,
+        {
+          method: "POST",
+          headers: { authorization: `Bearer ${env.CLOUDFLARE_TURN_API_TOKEN}`, "content-type": "application/json" },
+          body: JSON.stringify({ ttl: 86400 }),
+          signal: AbortSignal.timeout(4000),
+        },
+      );
+      if (!r.ok) throw new Error(`Cloudflare TURN ${r.status}`);
+      const { iceServers } = await r.json();
+      // Cloudflare lists a STUN entry too; keep ours first and add the rest
+      servers.push(...iceServers.filter((s) => !String(s.urls).includes("stun:")));
+    } else if (env.METERED_DOMAIN && env.METERED_API_KEY) {
+      const r = await fetch(
+        `https://${env.METERED_DOMAIN}/api/v1/turn/credentials?apiKey=${encodeURIComponent(env.METERED_API_KEY)}`,
+        { signal: AbortSignal.timeout(4000) },
+      );
+      if (!r.ok) throw new Error(`Metered TURN ${r.status}`);
+      servers.push(...(await r.json()).filter((s) => !String(s.urls).includes("stun:")));
+    } else if (env.TURN_URLS && env.TURN_USERNAME && env.TURN_CREDENTIAL) {
+      servers.push({
+        urls: env.TURN_URLS.split(",").map((u) => u.trim()).filter(Boolean),
+        username: env.TURN_USERNAME,
+        credential: env.TURN_CREDENTIAL,
+      });
+    }
+  } catch (err) {
+    console.error("Could not get TURN credentials:", err.message);
+    return null;
+  }
+  return servers;
+}
+
+async function getIceServers() {
+  if (Date.now() - iceCache.at < 30 * 60_000) return iceCache.servers;
+  const servers = await loadIceServers();
+  if (servers) iceCache = { at: Date.now(), servers };
+  return iceCache.servers;
+}
+
 /** @type {Map<string, Set<import("ws").WebSocket>>} */
 const rooms = new Map();
 
@@ -83,13 +137,18 @@ function broadcastPresence(room) {
   for (const peer of room) if (peer.readyState === 1) peer.send(msg);
 }
 
-wss.on("connection", (ws, url) => {
+wss.on("connection", async (ws, url) => {
   const code = (url.searchParams.get("room") ?? "").toUpperCase();
   if (!ROOM_RE.test(code)) {
     ws.send(JSON.stringify({ type: "error", message: "Invalid room code" }));
     ws.close();
     return;
   }
+
+  // The browser needs these before it starts the video call, so they go first.
+  const iceServers = await getIceServers();
+  if (ws.readyState !== 1) return;
+  ws.send(JSON.stringify({ type: "ice", iceServers }));
 
   const room = rooms.get(code) ?? new Set();
   if (room.size >= MAX_PEERS) {
@@ -131,6 +190,7 @@ setInterval(() => {
 
 server.listen(PORT, () => {
   console.log(`Relay listening on http://localhost:${PORT}  (ws path: /ws)`);
+  getIceServers().then((s) => console.log(s.length > 1 ? "TURN relay configured" : "No TURN configured (STUN only)"));
   console.log(PROXY ? `Proxying the page from ${FRONTEND.origin}` : "Page proxy off (production)");
   if (ALLOWED_ORIGINS.length) console.log("Allowed origins:", ALLOWED_ORIGINS.join(", "));
 });

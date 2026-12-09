@@ -80,6 +80,7 @@ export default function GestureShare() {
   const [items, setItems] = useState([]);
   const [heldId, setHeldId] = useState(null);
   const [cam, setCam] = useState("off"); // off | loading | on | error
+  const [link, setLink] = useState("connecting"); // video link: connecting | connected | failed
   const [mic, setMic] = useState("none"); // none | on | muted
   const [gesture, setGesture] = useState("none");
   const [remoteLive, setRemoteLive] = useState(false);
@@ -98,6 +99,7 @@ export default function GestureShare() {
   const videoRef = useRef(null);
   const remoteVideoRef = useRef(null);
   const remoteAudioRef = useRef(null);
+  const iceRef = useRef(null);
   const cursorRef = useRef(null);
   const streamRef = useRef(null);
   const landmarkerRef = useRef(null);
@@ -307,6 +309,8 @@ export default function GestureShare() {
         if (remoteVideoRef.current) remoteVideoRef.current.srcObject = stream;
       },
       onRemoteActive: setRemoteLive,
+      onLinkState: setLink,
+      iceServers: iceRef.current,
       onRemoteAudio: (stream) => {
         const el = remoteAudioRef.current;
         if (!el) return;
@@ -325,6 +329,7 @@ export default function GestureShare() {
     if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
     if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null;
     setRemoteLive(false);
+    setLink("connecting");
   }, []);
 
   /* ---------- relay connection ---------- */
@@ -357,7 +362,8 @@ export default function GestureShare() {
       } catch {
         return;
       }
-      if (msg.type === "presence") {
+      if (msg.type === "ice") iceRef.current = msg.iceServers;
+      else if (msg.type === "presence") {
         setStatus(msg.peers > 1 ? "paired" : "waiting");
         if (msg.peers > 1) ensurePeer();
         else closePeer();
@@ -830,7 +836,9 @@ export default function GestureShare() {
           <span className="tag friend">Friend</span>
           {!remoteLive && (
             <p className="placeholder">
-              {status === "paired"
+              {status === "paired" && link === "failed"
+                ? "Your two networks can't connect directly. The host needs to set up a TURN server (see README)."
+                : status === "paired"
                 ? "Waiting for your friend's camera…"
                 : "Your friend's camera appears here"}
             </p>
